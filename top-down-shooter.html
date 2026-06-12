@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Retro Strike</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0a0a0f; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+    canvas { border: 2px solid #303838; cursor: crosshair; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+<canvas id="c" width="512" height="560"></canvas>
+<script>
+const W = 512, H = 512;
+const C = { _: null, Bk: '#101010', Wh: '#f8f8f8', Rd: '#d01020', Or: '#f06020', Yw: '#f8d020', Gn: '#20b040', Pu: '#8020c0', Cy: '#20c0d0', Sk: '#f0c080', Br: '#804020', Mg: '#707878', Lg: '#b8c0c0' };
+const SCALE = 3;
+
+let canvas, ctx, frameCount = 0;
+let gameState = 'MENU';
+let player, score = 0, currentLevel = 1;
+let enemies = [], bullets = [], particles = [];
+const keys = { up: false, down: false, left: false, right: false };
+const mouse = { x: W/2, y: H/2 };
+let mouseHeld = false;
+
+const clamp = (v, mn, mx) => Math.max(mn, Math.min(mx, v));
+const circleCollide = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < (a.radius + b.radius);
+
+function drawSprite(frame, cx, cy, scale = SCALE) {
+  if (!frame) return;
+  const rows = frame.length, cols = frame[0].length;
+  const pw = cols * scale / 2, ph = rows * scale / 2;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const color = frame[r][c];
+      if (color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(cx - pw + c*scale, cy - ph + r*scale, scale, scale);
+      }
+    }
+  }
+}
+
+const SIMPLE_PLAYER = [[C.Sk,C.Sk,C.Sk],[C.Sk,C.Rd,C.Sk],[C.Br,C.Br,C.Br]];
+const SIMPLE_ENEMY = [[C.Rd,C.Rd],[C.Rd,C.Rd]];
+
+class Player {
+  constructor() {
+    this.x = W/2;
+    this.y = H/2;
+    this.radius = 16;
+    this.speed = 2.5;
+    this.hp = 3;
+    this.aimAngle = 0;
+    this.shootCooldown = 0;
+  }
+  update() {
+    const dx = (keys.right?1:0) - (keys.left?1:0);
+    const dy = (keys.down?1:0) - (keys.up?1:0);
+    if (dx || dy) {
+      const len = Math.hypot(dx, dy);
+      this.x += (dx/len) * this.speed;
+      this.y += (dy/len) * this.speed;
+      this.x = clamp(this.x, this.radius, W - this.radius);
+      this.y = clamp(this.y, this.radius, H - this.radius);
+    }
+    this.aimAngle = Math.atan2(mouse.y - this.y, mouse.x - this.x);
+    if (mouseHeld && this.shootCooldown <= 0) {
+      const bx = this.x + Math.cos(this.aimAngle) * 22;
+      const by = this.y + Math.sin(this.aimAngle) * 22;
+      bullets.push({ x: bx, y: by, vx: Math.cos(this.aimAngle)*8, vy: Math.sin(this.aimAngle)*8, radius: 3, life: 100 });
+      this.shootCooldown = 15;
+    }
+    if (this.shootCooldown > 0) this.shootCooldown--;
+  }
+  draw() {
+    drawSprite(SIMPLE_PLAYER, this.x, this.y);
+  }
+}
+
+class Enemy {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.radius = 12;
+    this.hp = 2;
+    this.speed = 1.5;
+    this.dead = false;
+  }
+  update() {
+    const dx = player.x - this.x, dy = player.y - this.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 0) {
+      this.x += (dx/dist) * this.speed;
+      this.y += (dy/dist) * this.speed;
+    }
+  }
+  draw() {
+    drawSprite(SIMPLE_ENEMY, this.x, this.y);
+  }
+  hit() {
+    this.hp--;
+    if (this.hp <= 0) this.dead = true;
+  }
+}
+
+function drawMenu() {
+  ctx.fillStyle = '#0d0d1a';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = C.Yw;
+  ctx.font = 'bold 32px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('RETRO STRIKE', W/2, H/2 - 40);
+  if (Math.floor(frameCount / 30) % 2 === 0) {
+    ctx.fillStyle = C.Gn;
+    ctx.font = '18px monospace';
+    ctx.fillText('CLICK TO START', W/2, H/2 + 60);
+  }
+}
+
+function drawGame() {
+  ctx.fillStyle = '#141420';
+  ctx.fillRect(0, 0, W, H);
+  for (let b of bullets) {
+    ctx.fillStyle = C.Yw;
+    ctx.fillRect(b.x - 2, b.y - 2, 4, 4);
+  }
+  for (let e of enemies) e.draw();
+  player.draw();
+  ctx.fillStyle = C.Wh;
+  ctx.font = '14px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Score: ${score}`, 10, 20);
+  ctx.fillText(`Level: ${currentLevel}`, 10, 40);
+  ctx.fillText(`HP: ${player.hp}`, 10, 60);
+}
+
+function update() {
+  if (gameState !== 'PLAYING') return;
+  
+  player.update();
+  
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    bullets[i].x += bullets[i].vx;
+    bullets[i].y += bullets[i].vy;
+    bullets[i].life--;
+    if (bullets[i].life <= 0 || bullets[i].x < 0 || bullets[i].x > W || bullets[i].y < 0 || bullets[i].y > H) {
+      bullets.splice(i, 1);
+    }
+  }
+  
+  for (let e of enemies) e.update();
+  
+  for (let bi = bullets.length - 1; bi >= 0; bi--) {
+    for (let ei = enemies.length - 1; ei >= 0; ei--) {
+      if (circleCollide(bullets[bi], enemies[ei])) {
+        enemies[ei].hit();
+        if (enemies[ei].dead) {
+          enemies.splice(ei, 1);
+          score += 100;
+        }
+        bullets.splice(bi, 1);
+        break;
+      }
+    }
+  }
+  
+  for (let e of enemies) {
+    if (circleCollide(e, player)) {
+      player.hp--;
+      enemies.splice(enemies.indexOf(e), 1);
+      if (player.hp <= 0) {
+        gameState = 'GAME_OVER';
+      }
+    }
+  }
+  
+  if (enemies.length === 0 && currentLevel < 5) {
+    currentLevel++;
+    score += 300 * currentLevel;
+    for (let i = 0; i < 5 + currentLevel * 2; i++) {
+      const x = Math.random() * (W - 100) + 50;
+      const y = Math.random() * (H - 100) + 50;
+      enemies.push(new Enemy(x, y));
+    }
+  } else if (enemies.length === 0 && currentLevel >= 5) {
+    gameState = 'WIN';
+  }
+}
+
+function draw() {
+  if (gameState === 'MENU') {
+    drawMenu();
+  } else if (gameState === 'PLAYING') {
+    drawGame();
+  } else if (gameState === 'GAME_OVER') {
+    drawGame();
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = C.Rd;
+    ctx.font = 'bold 32px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', W/2, H/2);
+    ctx.fillStyle = C.Wh;
+    ctx.font = '18px monospace';
+    ctx.fillText(`Final Score: ${score}`, W/2, H/2 + 50);
+    if (Math.floor(frameCount / 30) % 2 === 0) {
+      ctx.fillStyle = C.Gn;
+      ctx.fillText('CLICK TO RESTART', W/2, H/2 + 100);
+    }
+  } else if (gameState === 'WIN') {
+    drawGame();
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = C.Gn;
+    ctx.font = 'bold 32px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('YOU WIN!', W/2, H/2);
+    ctx.fillStyle = C.Wh;
+    ctx.font = '18px monospace';
+    ctx.fillText(`Final Score: ${score}`, W/2, H/2 + 50);
+    if (Math.floor(frameCount / 30) % 2 === 0) {
+      ctx.fillStyle = C.Gn;
+      ctx.fillText('CLICK TO RESTART', W/2, H/2 + 100);
+    }
+  }
+}
+
+function gameLoop() {
+  frameCount++;
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.up = true;
+  if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') keys.down = true;
+  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+});
+
+document.addEventListener('keyup', e => {
+  if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.up = false;
+  if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') keys.down = false;
+  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  canvas = document.getElementById('c');
+  ctx = canvas.getContext('2d');
+  
+  canvas.addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    const scaleX = W / r.width;
+    const scaleY = H / r.height;
+    mouse.x = (e.clientX - r.left) * scaleX;
+    mouse.y = (e.clientY - r.top) * scaleY;
+  });
+  
+  canvas.addEventListener('mousedown', e => { if (e.button === 0) mouseHeld = true; });
+  canvas.addEventListener('mouseup', e => { if (e.button === 0) mouseHeld = false; });
+  
+  canvas.addEventListener('click', () => {
+    if (gameState === 'MENU') {
+      gameState = 'PLAYING';
+      player = new Player();
+      enemies = [];
+      for (let i = 0; i < 10; i++) {
+        const x = Math.random() * (W - 100) + 50;
+        const y = Math.random() * (H - 100) + 50;
+        enemies.push(new Enemy(x, y));
+      }
+      score = 0;
+      currentLevel = 1;
+    } else if (gameState === 'GAME_OVER' || gameState === 'WIN') {
+      gameState = 'MENU';
+      score = 0;
+      currentLevel = 1;
+    }
+  });
+  
+  gameLoop();
+});
+</script>
+</body>
+</html>
